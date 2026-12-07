@@ -833,14 +833,12 @@ async fn maintenance_start(
         MaintenanceAction::Refresh => maintenance::Request::Refresh(input.dataset),
         MaintenanceAction::Backup => maintenance::Request::Backup,
     };
-    let manager = state.maintenance.clone();
-    let task=tokio::task::spawn_blocking(move||manager.reserve(request)).await
+    state.maintenance.start(request).await
         .map_err(|error|{eprintln!("Maintenance queue failed: {error}");(StatusCode::INTERNAL_SERVER_ERROR,"Unable to queue this maintenance job.")})?
         .map_err(|error|match error {
             maintenance::StartError::Busy=>(StatusCode::CONFLICT,"Another maintenance job is running. Wait for it to finish and reload the homepage."),
             maintenance::StartError::Database(error)=>{eprintln!("Maintenance queue database failed: {error}");(StatusCode::SERVICE_UNAVAILABLE,"The maintenance queue is temporarily unavailable.")}
         })?;
-    tokio::spawn(state.maintenance.run(task));
     Ok(Redirect::to("/maintenance#maintenance"))
 }
 

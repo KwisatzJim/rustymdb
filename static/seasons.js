@@ -1,7 +1,7 @@
 document.querySelectorAll('.season-section').forEach(section => {
   const body = section.querySelector('.season-episodes');
   let loading = false;
-  async function load(page, moveFocus = false) {
+  async function load(page, pageLink) {
     if (loading) return;
     loading = true;
     body.setAttribute('aria-busy', 'true');
@@ -19,10 +19,18 @@ document.querySelectorAll('.season-section').forEach(section => {
       if (!response.ok) throw new Error('Episode request failed');
       body.innerHTML = await response.text();
       body.dataset.loaded = 'true';
-      if (moveFocus) body.focus({ preventScroll: true });
+      if (pageLink) body.focus({ preventScroll: true });
     } catch {
-      body.dataset.loaded = 'false';
-      status.textContent = 'Episodes could not be loaded. Use the link below, or close and reopen this season to retry.';
+      if (pageLink) {
+        status.textContent = 'This episode page could not be loaded in place. ';
+        const fallback = document.createElement('a');
+        fallback.href = pageLink.href;
+        fallback.textContent = 'Open the full episode page';
+        status.append(fallback);
+        body.focus({ preventScroll: true });
+      } else {
+        status.textContent = 'Episodes could not be loaded. Use the link below, or close and reopen this season to retry.';
+      }
     } finally {
       loading = false;
       body.removeAttribute('aria-busy');
@@ -37,6 +45,6 @@ document.querySelectorAll('.season-section').forEach(section => {
     if (!link) return;
     event.preventDefault();
     const url = new URL(link.href);
-    load(url.searchParams.get('page') || '1', true);
+    load(url.searchParams.get('page') || '1', link);
   });
 });
