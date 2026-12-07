@@ -105,7 +105,7 @@ header nav.tabs a[aria-current="page"] { border-color: #526357; border-bottom-co
 .watchlist-note { white-space: pre-wrap; overflow-wrap: anywhere; }
 .watch-status { font-weight: 600; }
 
-.back-to-top { position: fixed; right: max(1rem, env(safe-area-inset-right)); bottom: max(1rem, env(safe-area-inset-bottom)); z-index: 20; display: inline-flex; align-items: center; min-height: 44px; padding: .5rem 1rem; border: 1px solid #e7b66e; border-radius: 999px; background: #1c2420; color: #eceeea; box-shadow: 0 3px 14px #0008; font-weight: 600; text-decoration: none; }
+.back-to-top { position: fixed; top: max(1rem, env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 20; display: inline-flex; align-items: center; min-height: 44px; padding: .5rem 1rem; border: 1px solid #e7b66e; border-radius: 999px; background: #1c2420; color: #eceeea; box-shadow: 0 3px 14px #0008; font-weight: 600; text-decoration: none; }
 .back-to-top[hidden] { display: none; }
 .back-to-top:hover { background: #354039; }
 .back-to-top:focus-visible { outline: 3px solid #e7b66e; outline-offset: 3px; }
