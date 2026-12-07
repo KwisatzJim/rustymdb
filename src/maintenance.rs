@@ -160,7 +160,29 @@ impl Manager {
         connection.busy_timeout(Duration::from_secs(5))?;
         Ok(connection)
     }
-    pub fn reserve(&self, request: Request) -> Result<Task, StartError> {
+    pub fn start(
+        self: Arc<Self>,
+        request: Request,
+    ) -> tokio::sync::oneshot::Receiver<Result<(), StartError>> {
+        let (reply, result) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let manager = self.clone();
+            match tokio::task::spawn_blocking(move || manager.reserve(request)).await {
+                Ok(Ok(task)) => {
+                    // The request can disconnect after reservation. The job still belongs to this task.
+                    let _ = reply.send(Ok(()));
+                    self.run(task).await;
+                }
+                Ok(Err(error)) => {
+                    let _ = reply.send(Err(error));
+                }
+                Err(error) => eprintln!("Maintenance reservation task failed: {error}"),
+            }
+        });
+        result
+    }
+
+    fn reserve(&self, request: Request) -> Result<Task, StartError> {
         let mut connection = self.connection()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let busy: bool = transaction.query_row(
@@ -359,11 +381,25 @@ impl Manager {
             Ok(detail) => ("succeeded", detail),
             Err(error) => ("failed", error.to_string()),
         };
-        if let Err(error) = self.update(task.id, state, &detail) {
-            eprintln!(
-                "Unable to record maintenance result for job {}: {error}",
-                task.id
-            );
+        let id = task.id;
+        loop {
+            let manager = self.clone();
+            let detail = detail.clone();
+            match tokio::task::spawn_blocking(move || manager.update(id, state, &detail)).await {
+                Ok(Ok(())) => break,
+                Ok(Err(rusqlite::Error::SqliteFailure(error, _)))
+                    if matches!(
+                        error.code,
+                        rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                    ) =>
+                {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+                error => {
+                    eprintln!("Unable to record maintenance result for job {id}: {error:?}");
+                    break;
+                }
+            }
         }
     }
 }
@@ -504,6 +540,26 @@ mod tests {
         let recovered = Manager::open(directory.0.clone(), fixture_executable("true")).unwrap();
         assert_eq!(recovered.latest().unwrap().unwrap().state, "interrupted");
         assert!(recovered.reserve(Request::Backup).is_ok());
+    }
+    #[tokio::test]
+    async fn manual_job_finishes_even_if_request_drops_the_queue_reply() {
+        let directory = Directory::new();
+        let manager = Manager::open(directory.0.clone(), fixture_executable("true")).unwrap();
+        drop(manager.clone().start(Request::Refresh(Dataset::Ratings)));
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(job) = manager.latest().unwrap()
+                    && job.state != "running"
+                {
+                    assert_eq!(job.state, "succeeded");
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("manual maintenance job should finish after the request disconnects");
     }
     #[tokio::test]
     async fn records_child_success_failure_and_keeps_log_tail_bounded() {

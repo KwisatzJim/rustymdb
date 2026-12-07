@@ -1223,6 +1223,7 @@ impl Service {
         let temporary = self
             .config
             .with_file_name(format!(".tmdb-{suffix}.partial"));
+        let mut active = self.credentials.write().unwrap_or_else(|e| e.into_inner());
         let saved = (|| -> Result<(), Error> {
             let mut options = OpenOptions::new();
             options.write(true).create_new(true);
@@ -1242,7 +1243,7 @@ impl Service {
             let _ = fs::remove_file(&temporary);
             return Err("TMDB settings could not be saved on the server.".into());
         }
-        *self.credentials.write().unwrap_or_else(|e| e.into_inner()) = Some(credentials);
+        *active = Some(credentials);
         *self.retry_after.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(())
     }
@@ -1253,12 +1254,13 @@ impl Service {
         self.verify(&credentials).await
     }
     pub fn remove(&self) -> Result<(), String> {
+        let mut active = self.credentials.write().unwrap_or_else(|e| e.into_inner());
         match fs::remove_file(&self.config) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => return Err("TMDB credentials could not be removed.".into()),
         }
-        *self.credentials.write().unwrap_or_else(|e| e.into_inner()) = None;
+        *active = None;
         Ok(())
     }
     pub async fn collection(&self, id: u64) -> Result<Option<Collection>, String> {
