@@ -92,7 +92,7 @@ pub fn complete(database: &Path, data: &Path, job: i64, file: &Path) -> Result<u
     if keep == 0 {
         return Ok(0);
     }
-    let mut statement=c.prepare("SELECT b.job_id,b.filename,b.size,b.modified,b.identity FROM managed_backups b JOIN maintenance_jobs j ON j.id=b.job_id WHERE b.state='retained' AND j.label LIKE 'Scheduled:%' AND (j.state='succeeded' OR j.id=?1) ORDER BY b.job_id DESC")?;
+    let mut statement=c.prepare("SELECT b.job_id,b.filename,b.size,b.modified,b.identity,b.state FROM managed_backups b JOIN maintenance_jobs j ON j.id=b.job_id WHERE b.state IN ('retained','deleting') AND j.label LIKE 'Scheduled:%' AND (j.state='succeeded' OR j.id=?1) ORDER BY b.job_id DESC")?;
     let rows = statement
         .query_map([job], |r| {
             Ok((
@@ -101,18 +101,44 @@ pub fn complete(database: &Path, data: &Path, job: i64, file: &Path) -> Result<u
                 r.get::<_, i64>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut valid = Vec::new();
-    for (id, name, size, modified, identity) in rows {
+    for (id, name, size, modified, identity, state) in rows {
         if !safe_name(&name, id) {
             continue;
         }
         let path = directory.join(&name);
+        let expected = (size, modified, identity);
         match fingerprint(&path) {
-            Ok(actual) if actual == (size, modified.clone(), identity.clone()) => {
-                valid.push((id, path, (size, modified, identity)))
+            Ok(actual) if actual == expected => {
+                if state == "deleting" {
+                    c.execute(
+                        "UPDATE managed_backups SET state='retained' WHERE job_id=?1",
+                        [id],
+                    )?;
+                }
+                valid.push((id, path, expected));
+            }
+            Err(error) if state == "deleting" => {
+                // A crash can occur before unlink, or after unlink but before recording it.
+                // Keep an unresolved I/O failure eligible for the next cleanup attempt.
+                if error
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                {
+                    c.execute(
+                        "UPDATE managed_backups SET state='deleted' WHERE job_id=?1",
+                        [id],
+                    )?;
+                } else if error.downcast_ref::<std::io::Error>().is_none() {
+                    c.execute(
+                        "UPDATE managed_backups SET state='preserved' WHERE job_id=?1",
+                        [id],
+                    )?;
+                }
             }
             _ => {
                 c.execute(
@@ -232,6 +258,37 @@ mod tests {
         assert!(d.file(4).exists());
         assert!(save(&d.db(), 1).is_err());
     }
+    #[test]
+    fn interrupted_deletions_reconcile_by_confirmed_file_identity() {
+        let d = Directory::new();
+        for id in 1..=5 {
+            assert_eq!(d.backup(id), 0);
+        }
+        let c = Connection::open(d.db()).unwrap();
+        c.execute(
+            "UPDATE managed_backups SET state='deleting' WHERE job_id <= 3",
+            [],
+        )
+        .unwrap();
+        fs::remove_file(d.file(2)).unwrap();
+        fs::write(d.file(3), b"replacement").unwrap();
+        save(&d.db(), 3).unwrap();
+
+        assert_eq!(d.backup(6), 1);
+        assert!(!d.file(1).exists());
+        assert!(!d.file(2).exists());
+        assert_eq!(fs::read(d.file(3)).unwrap(), b"replacement");
+        let states = c
+            .prepare("SELECT state FROM managed_backups WHERE job_id <= 3 ORDER BY job_id")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(states, ["deleted", "deleted", "preserved"]);
+        assert_eq!(view(&d.db()).unwrap().managed, 3);
+    }
+
     #[test]
     fn changed_files_and_symlinks_are_preserved() {
         let d = Directory::new();
