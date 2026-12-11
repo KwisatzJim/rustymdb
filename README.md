@@ -237,3 +237,5 @@ Gallery URLs identify artwork by filename, so provider reordering cannot change
 which image an existing URL represents. Removed artwork may return not found.
 Missing TMDB items are cached as absent instead of pausing unrelated requests;
 network failures, HTTP 429, and server errors retain the shared retry pause.
+
+When retention is enabled, the next successful scheduled backup reconciles interrupted retention entries. Files that no longer match their recorded identity are preserved.
